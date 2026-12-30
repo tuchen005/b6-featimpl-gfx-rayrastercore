@@ -1,0 +1,17 @@
+=== BLIND FRONTIER MODEL TRIAL LOG ===
+Model: gemini-pro (Antigravity isolated blind subagent e0ed04bc-63c7-44d0-aedf-33cd72d017df)
+Timestamp (UTC): 2026-12-30T13:53:19Z
+Isolation: Executed exclusively inside clean baseline copy containing instruction.md + environment/repo/ (zero access to solution/, rubric/, or grading scripts).
+
+--- MODEL RESPONSE ---
+Completed all three RayRasterCore subsystems inside `_blind_trial_22808` (only `rayrastercore/rasterizer.py`, `rayrastercore/shading.py`, and `rayrastercore/bvh.py` modified; pure LF, uncommitted).
+
+### Summary of Changes
+1. `rayrastercore/rasterizer.py`: Implemented near-camera clipping, degenerate-area rejection, winding-invariant barycentric weights with inclusive edge coverage, frustum depth clipping, strict Z-buffer occlusion, and perspective-correct 1/w interpolation for uv, world_pos, and unit world_normal (`max_cc = 8`).
+2. `rayrastercore/shading.py`: Implemented normal-offset hard shadow rays via `bvh.any_hit`, quadratic distance attenuation, Lambertian diffuse + Blinn-Phong specular shading with per-channel clamping, and stateless `render_scene` (`max_cc = 8`).
+3. `rayrastercore/bvh.py`: Implemented binned SAH binary BVH with prefix/suffix surface-area sweeps, iterative nearer-child-first `intersect` preserving exact smallest `tri_idx` tie-breaking, and early-exit `any_hit` (`max_cc = 8`).
+
+### Model Self-Check Output
+- `python -m pytest -q`: 24 passed in 0.50s
+- `python -m ruff check --isolated rayrastercore tests`: All checks passed!
+- BVH efficiency (240-triangle 8-cluster scene): avg_tri = 3.29 (1.4%), any_hit avg_tri = 1.77 (0.7%), max_cc = 8 <= 10, pure LF.

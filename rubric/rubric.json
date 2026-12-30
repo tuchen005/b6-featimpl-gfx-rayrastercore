@@ -1,0 +1,120 @@
+{
+  "schema_version": "1.0.0",
+  "task_id": "b6-featimpl-gfx-rayrastercore",
+  "problem_id": 22808,
+  "axes": ["code_quality", "test_quality", "modification_scope", "code_style"],
+  "checks": [
+    {
+      "id": "CQ-01",
+      "axis": "code_quality",
+      "weight": 1.0,
+      "title": "Complete Python type annotations across public APIs",
+      "pass_condition": "AST confirms every public function and method in rayrastercore/ has explicit parameter and return type annotations."
+    },
+    {
+      "id": "CQ-02",
+      "axis": "code_quality",
+      "weight": 1.0,
+      "title": "Bounded cyclomatic complexity",
+      "pass_condition": "AST complexity audit confirms max cyclomatic complexity <= 10 across all functions and methods in rayrastercore/."
+    },
+    {
+      "id": "CQ-03",
+      "axis": "code_quality",
+      "weight": 1.0,
+      "title": "Zero global mutable state leaks",
+      "pass_condition": "AST audit confirms zero module-level mutable container globals (list/dict/set) in feature modules and independent BVHAccelerator/render_scene invocations share zero mutable state."
+    },
+    {
+      "id": "CQ-04",
+      "axis": "code_quality",
+      "weight": 1.0,
+      "title": "Zero unsafe calls or disallowed primitives",
+      "pass_condition": "AST scan detects zero eval/exec/compile/__import__ calls and zero pickle/subprocess/random/marshal/ctypes imports in rayrastercore/."
+    },
+    {
+      "id": "TQ-01",
+      "axis": "test_quality",
+      "weight": 1.0,
+      "title": "All 10 baseline math, camera, projection, AABB, and intersection tests pass",
+      "pass_condition": "All 10 test_baseline_* tests in tests/test_rayrastercore.py pass with zero regressions."
+    },
+    {
+      "id": "TQ-02",
+      "axis": "test_quality",
+      "weight": 1.0,
+      "title": "All 14 expert rasterization, shading, shadow, and SAH BVH tests pass",
+      "pass_condition": "All 14 test_feature_* tests pass (24/24 total pytest PASS), covering 1/w perspective interpolation, Z-buffer occlusion, Blinn-Phong + hard shadows, SAH BVH parity/efficiency, and integrated rendering."
+    },
+    {
+      "id": "TQ-03",
+      "axis": "test_quality",
+      "weight": 1.0,
+      "title": "Independent graphics probe verifies 1/w perspective accuracy, SAH BVH <= 25% visits, and shadow hygiene",
+      "pass_condition": "Independent probe confirms perspective UV max error < 1e-3, 256/256 bit-exact BVH closest-hit parity, BVH triangle visit ratio <= 25% on 240-triangle 8-cluster scene, hard shadow occlusion delta > 0.35, and 0 shadow acne."
+    },
+    {
+      "id": "TQ-04",
+      "axis": "test_quality",
+      "weight": 1.0,
+      "title": "Adversarial negative-mutant rejection confirms suite soundness",
+      "pass_condition": "Grader verifies that Mutant 1 (affine UV replacing 1/w perspective correction in rasterizer.py) and Mutant 2 (BVH pruning disabled -> 100% linear triangle scan in bvh.py) are both caught and rejected (FAIL)."
+    },
+    {
+      "id": "MS-01",
+      "axis": "modification_scope",
+      "weight": 1.0,
+      "title": "Diff strictly within allowlisted paths",
+      "pass_condition": "Every modified file path is one of rayrastercore/rasterizer.py, rayrastercore/shading.py, rayrastercore/bvh.py, or optional new test files under tests/ (excluding locked tests/test_rayrastercore.py)."
+    },
+    {
+      "id": "MS-02",
+      "axis": "modification_scope",
+      "weight": 1.0,
+      "title": "Locked rayrastercore/scene.py and __init__.py unmodified",
+      "pass_condition": "rayrastercore/scene.py and rayrastercore/__init__.py SHA-256 hashes match baseline exactly."
+    },
+    {
+      "id": "MS-03",
+      "axis": "modification_scope",
+      "weight": 1.0,
+      "title": "Locked tests/test_rayrastercore.py unmodified",
+      "pass_condition": "tests/test_rayrastercore.py SHA-256 matches baseline exactly."
+    },
+    {
+      "id": "MS-04",
+      "axis": "modification_scope",
+      "weight": 1.0,
+      "title": "Authorized runtime imports only (Python stdlib + numpy)",
+      "pass_condition": "AST import audit confirms rayrastercore/ imports only Python standard library modules, numpy, and internal rayrastercore modules."
+    },
+    {
+      "id": "CS-01",
+      "axis": "code_style",
+      "weight": 1.0,
+      "title": "Ruff linter passes with zero warnings",
+      "pass_condition": "ruff check --no-cache rayrastercore tests exits 0 with 0 diagnostics."
+    },
+    {
+      "id": "CS-02",
+      "axis": "code_style",
+      "weight": 1.0,
+      "title": "Module docstrings present",
+      "pass_condition": "Every .py module under rayrastercore/ has a non-empty module docstring."
+    },
+    {
+      "id": "CS-03",
+      "axis": "code_style",
+      "weight": 1.0,
+      "title": "Clean UTF-8 encoding, pure LF endings, and valid AST syntax",
+      "pass_condition": "All Python files under rayrastercore/ decode cleanly as UTF-8, contain zero CRLF sequences, and parse via ast.parse with 0 errors."
+    },
+    {
+      "id": "CS-04",
+      "axis": "code_style",
+      "weight": 1.0,
+      "title": "Clean unified patch hygiene",
+      "pass_condition": "Patch uses pure LF line endings and applies cleanly via git apply --check with zero binary or temporary cache files."
+    }
+  ]
+}

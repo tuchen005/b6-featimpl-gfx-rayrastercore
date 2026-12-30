@@ -1,0 +1,696 @@
+diff --git a/rayrastercore/bvh.py b/rayrastercore/bvh.py
+index 1a83b6d..8470f6c 100644
+--- a/rayrastercore/bvh.py
++++ b/rayrastercore/bvh.py
+@@ -1,11 +1,22 @@
+-"""BVH ray-tracing acceleration structure (baseline naive linear-scan stub)."""
++"""Binned Surface Area Heuristic (SAH) BVH ray-tracing acceleration structure."""
+ 
+ from __future__ import annotations
+ 
+ from collections.abc import Sequence
+ from dataclasses import dataclass
+ 
+-from .scene import HitRecord, Ray, Triangle, moller_trumbore
++from .scene import (
++    AABB,
++    HitRecord,
++    Ray,
++    Triangle,
++    Vec3,
++    moller_trumbore,
++    ray_aabb_intersect,
++)
++
++_SAH_TRAVERSAL_COST: float = 0.125
++_CENTROID_EPS: float = 1e-12
+ 
+ 
+ @dataclass
+@@ -20,8 +31,199 @@ class BVHStats:
+     max_depth: int = 0
+ 
+ 
++@dataclass(frozen=True, slots=True)
++class _BVHNode:
++    """Immutable binary BVH node referencing children or a contiguous leaf slice."""
++
++    bounds: AABB
++    left: int = -1
++    right: int = -1
++    start: int = 0
++    count: int = 0
++
++
++@dataclass(frozen=True, slots=True)
++class _SplitChoice:
++    """Winning binned SAH split specification for an internal node."""
++
++    axis: int
++    split_bin: int
++    c_min: float
++    inv_span: float
++    cost: float
++
++
++def _bin_index(coord: float, c_min: float, inv_span: float, num_bins: int) -> int:
++    """Map a centroid axis coordinate into a valid bin index in [0, num_bins - 1]."""
++    raw = int(num_bins * (coord - c_min) * inv_span)
++    if raw < 0:
++        return 0
++    if raw >= num_bins:
++        return num_bins - 1
++    return raw
++
++
++def _populate_bins(
++    indices: list[int],
++    start: int,
++    end: int,
++    tri_bounds: tuple[AABB, ...],
++    centroids: tuple[Vec3, ...],
++    axis: int,
++    c_min: float,
++    inv_span: float,
++    num_bins: int,
++) -> tuple[list[int], list[AABB]]:
++    """Aggregate triangle counts and bounding boxes into uniform centroid bins."""
++    counts = [0] * num_bins
++    boxes = [AABB.empty() for _ in range(num_bins)]
++    for pos in range(start, end):
++        tri_idx = indices[pos]
++        b = _bin_index(centroids[tri_idx].axis(axis), c_min, inv_span, num_bins)
++        counts[b] += 1
++        boxes[b] = boxes[b].union(tri_bounds[tri_idx])
++    return (counts, boxes)
++
++
++def _sweep_bins(
++    counts: list[int],
++    boxes: list[AABB],
++) -> tuple[list[int], list[float], list[int], list[float]]:
++    """Compute prefix (left) and suffix (right) counts and surface areas for bin splits."""
++    n_splits = len(counts) - 1
++    left_counts = [0] * n_splits
++    left_areas = [0.0] * n_splits
++    right_counts = [0] * n_splits
++    right_areas = [0.0] * n_splits
++
++    l_box = AABB.empty()
++    l_cnt = 0
++    for i in range(n_splits):
++        l_box = l_box.union(boxes[i])
++        l_cnt += counts[i]
++        left_counts[i] = l_cnt
++        left_areas[i] = l_box.surface_area()
++
++    r_box = AABB.empty()
++    r_cnt = 0
++    for i in range(n_splits - 1, -1, -1):
++        r_box = r_box.union(boxes[i + 1])
++        r_cnt += counts[i + 1]
++        right_counts[i] = r_cnt
++        right_areas[i] = r_box.surface_area()
++
++    return (left_counts, left_areas, right_counts, right_areas)
++
++
++def _best_split_on_axis(
++    counts: list[int],
++    boxes: list[AABB],
++    inv_parent_area: float,
++) -> tuple[float, int] | None:
++    """Return lowest SAH cost and 1-based split bin index for one axis, or None."""
++    left_counts, left_areas, right_counts, right_areas = _sweep_bins(counts, boxes)
++    best_cost = float("inf")
++    best_bin = -1
++    for i in range(len(left_counts)):
++        l_cnt = left_counts[i]
++        r_cnt = right_counts[i]
++        if l_cnt == 0 or r_cnt == 0:
++            continue
++        cost = _SAH_TRAVERSAL_COST + (l_cnt * left_areas[i] + r_cnt * right_areas[i]) * inv_parent_area
++        if cost < best_cost:
++            best_cost = cost
++            best_bin = i + 1
++    if best_bin < 0:
++        return None
++    return (best_cost, best_bin)
++
++
++def _find_best_sah_split(
++    indices: list[int],
++    start: int,
++    end: int,
++    tri_bounds: tuple[AABB, ...],
++    centroids: tuple[Vec3, ...],
++    node_bounds: AABB,
++    centroid_bounds: AABB,
++    num_bins: int,
++) -> _SplitChoice | None:
++    """Search all three axes for the minimum-cost binned SAH partition below leaf cost."""
++    parent_area = node_bounds.surface_area()
++    if parent_area <= _CENTROID_EPS:
++        return None
++    inv_parent_area = 1.0 / parent_area
++    best: _SplitChoice | None = None
++    leaf_cost = float(end - start)
++
++    for axis in (0, 1, 2):
++        c_min = centroid_bounds.min_pt.axis(axis)
++        span = centroid_bounds.max_pt.axis(axis) - c_min
++        if span <= _CENTROID_EPS:
++            continue
++        inv_span = 1.0 / span
++        counts, boxes = _populate_bins(
++            indices, start, end, tri_bounds, centroids, axis, c_min, inv_span, num_bins
++        )
++        candidate = _best_split_on_axis(counts, boxes, inv_parent_area)
++        if candidate is None:
++            continue
++        cost, split_bin = candidate
++        if cost < leaf_cost and (best is None or cost < best.cost):
++            best = _SplitChoice(axis, split_bin, c_min, inv_span, cost)
++    return best
++
++
++def _partition_indices(
++    indices: list[int],
++    start: int,
++    end: int,
++    centroids: tuple[Vec3, ...],
++    split: _SplitChoice,
++    num_bins: int,
++) -> int:
++    """Partition indices[start:end] in place according to split, returning midpoint."""
++    left_part: list[int] = []
++    right_part: list[int] = []
++    for pos in range(start, end):
++        tri_idx = indices[pos]
++        b = _bin_index(centroids[tri_idx].axis(split.axis), split.c_min, split.inv_span, num_bins)
++        if b < split.split_bin:
++            left_part.append(tri_idx)
++        else:
++            right_part.append(tri_idx)
++    mid = start + len(left_part)
++    indices[start:mid] = left_part
++    indices[mid:end] = right_part
++    return mid
++
++
++def _compute_range_bounds(
++    indices: list[int],
++    start: int,
++    end: int,
++    tri_bounds: tuple[AABB, ...],
++    centroids: tuple[Vec3, ...],
++) -> tuple[AABB, AABB]:
++    """Compute union triangle AABB and centroid AABB for indices[start:end]."""
++    node_bounds = AABB.empty()
++    centroid_bounds = AABB.empty()
++    for pos in range(start, end):
++        tri_idx = indices[pos]
++        node_bounds = node_bounds.union(tri_bounds[tri_idx])
++        centroid_bounds = centroid_bounds.expand_point(centroids[tri_idx])
++    return (node_bounds, centroid_bounds)
++
++
++def _is_closer_hit(candidate: HitRecord, best: HitRecord | None) -> bool:
++    """Return True if candidate wins over best (smallest t, then smallest tri_idx)."""
++    if best is None or candidate.t < best.t:
++        return True
++    return candidate.t == best.t and candidate.tri_idx < best.tri_idx
++
++
+ class BVHAccelerator:
+-    """Baseline accelerator performing brute-force linear scans without a SAH BVH tree."""
++    """Binary BVH accelerator built with binned Surface Area Heuristic (SAH) splits."""
+ 
+     def __init__(
+         self,
+@@ -30,14 +232,55 @@ class BVHAccelerator:
+         num_bins: int = 12,
+     ) -> None:
+         self._triangles: tuple[Triangle, ...] = tuple(triangles)
+-        self._max_leaf_size = max_leaf_size
+-        self._num_bins = num_bins
+-        has_tris = len(self._triangles) > 0
+-        self.stats = BVHStats(
+-            nodes_built=1 if has_tris else 0,
+-            leaf_count=1 if has_tris else 0,
+-            max_depth=1 if has_tris else 0,
++        self._max_leaf_size = max(1, max_leaf_size)
++        self._num_bins = max(2, num_bins)
++        self.stats = BVHStats()
++        nodes: list[_BVHNode] = []
++        indices = list(range(len(self._triangles)))
++        if indices:
++            tri_bounds = tuple(tri.bounds() for tri in self._triangles)
++            centroids = tuple(tri.centroid() for tri in self._triangles)
++            self._build_node(indices, 0, len(indices), 1, tri_bounds, centroids, nodes)
++        self._indices: tuple[int, ...] = tuple(indices)
++        self._nodes: tuple[_BVHNode, ...] = tuple(nodes)
++        self.stats.nodes_built = len(self._nodes)
++
++    def _build_node(
++        self,
++        indices: list[int],
++        start: int,
++        end: int,
++        depth: int,
++        tri_bounds: tuple[AABB, ...],
++        centroids: tuple[Vec3, ...],
++        nodes: list[_BVHNode],
++    ) -> int:
++        """Recursively build one BVH node using binned SAH and return its node index."""
++        node_idx = len(nodes)
++        node_bounds, centroid_bounds = _compute_range_bounds(indices, start, end, tri_bounds, centroids)
++        nodes.append(_BVHNode(bounds=node_bounds, start=start, count=end - start))
++        self.stats.max_depth = max(self.stats.max_depth, depth)
++
++        if end - start <= self._max_leaf_size:
++            self.stats.leaf_count += 1
++            return node_idx
++
++        split = _find_best_sah_split(
++            indices, start, end, tri_bounds, centroids, node_bounds, centroid_bounds, self._num_bins
+         )
++        if split is None:
++            self.stats.leaf_count += 1
++            return node_idx
++
++        mid = _partition_indices(indices, start, end, centroids, split, self._num_bins)
++        if mid == start or mid == end:
++            self.stats.leaf_count += 1
++            return node_idx
++
++        left_idx = self._build_node(indices, start, mid, depth + 1, tri_bounds, centroids, nodes)
++        right_idx = self._build_node(indices, mid, end, depth + 1, tri_bounds, centroids, nodes)
++        nodes[node_idx] = _BVHNode(bounds=node_bounds, left=left_idx, right=right_idx)
++        return node_idx
+ 
+     def reset_stats(self) -> None:
+         """Reset per-query ray/AABB/triangle test counters while retaining build metrics."""
+@@ -45,24 +288,87 @@ class BVHAccelerator:
+         self.stats.aabb_tests = 0
+         self.stats.rays_cast = 0
+ 
++    def _push_children(
++        self,
++        node: _BVHNode,
++        ray: Ray,
++        t_min: float,
++        t_max: float,
++        stack: list[tuple[int, float]],
++    ) -> None:
++        """Intersect both child AABBs and push hits onto stack so the nearer child pops first."""
++        hits: list[tuple[int, float]] = []
++        for child_idx in (node.left, node.right):
++            self.stats.aabb_tests += 1
++            c_hit, c_enter, _ = ray_aabb_intersect(ray, self._nodes[child_idx].bounds, t_min, t_max)
++            if c_hit:
++                hits.append((child_idx, c_enter))
++        if len(hits) == 2 and hits[0][1] < hits[1][1]:
++            stack.append(hits[1])
++            stack.append(hits[0])
++        else:
++            stack.extend(hits)
++
++    def _intersect_leaf(
++        self,
++        node: _BVHNode,
++        ray: Ray,
++        t_min: float,
++        best_t: float,
++        best: HitRecord | None,
++    ) -> tuple[HitRecord | None, float]:
++        """Test all triangles in a leaf node and return updated (best, best_t)."""
++        for offset in range(node.start, node.start + node.count):
++            tri_idx = self._indices[offset]
++            self.stats.triangle_tests += 1
++            hit = moller_trumbore(ray, self._triangles[tri_idx], tri_idx=tri_idx, t_min=t_min, t_max=best_t)
++            if hit is not None and _is_closer_hit(hit, best):
++                best = hit
++                best_t = hit.t
++        return (best, best_t)
++
++    def _any_hit_leaf(
++        self,
++        node: _BVHNode,
++        ray: Ray,
++        t_min: float,
++        t_max: float,
++    ) -> bool:
++        """Return True on the first leaf triangle intersecting the ray within [t_min, t_max]."""
++        for offset in range(node.start, node.start + node.count):
++            tri_idx = self._indices[offset]
++            self.stats.triangle_tests += 1
++            if moller_trumbore(ray, self._triangles[tri_idx], tri_idx=tri_idx, t_min=t_min, t_max=t_max) is not None:
++                return True
++        return False
++
+     def intersect(
+         self,
+         ray: Ray,
+         t_min: float = 1e-6,
+         t_max: float = float("inf"),
+     ) -> HitRecord | None:
+-        """Find closest ray-triangle intersection (baseline naive O(N) linear scan)."""
++        """Find closest ray-triangle intersection using iterative nearer-first SAH BVH traversal."""
+         self.stats.rays_cast += 1
++        if not self._nodes:
++            return None
++        self.stats.aabb_tests += 1
++        root_hit, root_enter, _ = ray_aabb_intersect(ray, self._nodes[0].bounds, t_min, t_max)
++        if not root_hit:
++            return None
++
+         best: HitRecord | None = None
+         best_t = t_max
+-        for idx, tri in enumerate(self._triangles):
+-            self.stats.triangle_tests += 1
+-            hit = moller_trumbore(ray, tri, tri_idx=idx, t_min=t_min, t_max=best_t)
+-            if hit is not None and (
+-                best is None or hit.t < best.t or (hit.t == best.t and hit.tri_idx < best.tri_idx)
+-            ):
+-                best = hit
+-                best_t = hit.t
++        stack: list[tuple[int, float]] = [(0, root_enter)]
++        while stack:
++            node_idx, node_t = stack.pop()
++            if node_t > best_t:
++                continue
++            node = self._nodes[node_idx]
++            if node.count > 0:
++                best, best_t = self._intersect_leaf(node, ray, t_min, best_t, best)
++            else:
++                self._push_children(node, ray, t_min, best_t, stack)
+         return best
+ 
+     def any_hit(
+@@ -71,10 +377,22 @@ class BVHAccelerator:
+         t_min: float = 1e-6,
+         t_max: float = float("inf"),
+     ) -> bool:
+-        """Return True if any triangle intersects the ray in [t_min, t_max] (baseline scan)."""
++        """Return True immediately if any triangle intersects the ray in [t_min, t_max]."""
+         self.stats.rays_cast += 1
+-        for idx, tri in enumerate(self._triangles):
+-            self.stats.triangle_tests += 1
+-            if moller_trumbore(ray, tri, tri_idx=idx, t_min=t_min, t_max=t_max) is not None:
+-                return True
++        if not self._nodes:
++            return False
++        self.stats.aabb_tests += 1
++        root_hit, _, _ = ray_aabb_intersect(ray, self._nodes[0].bounds, t_min, t_max)
++        if not root_hit:
++            return False
++
++        stack: list[tuple[int, float]] = [(0, t_min)]
++        while stack:
++            node_idx, _ = stack.pop()
++            node = self._nodes[node_idx]
++            if node.count > 0:
++                if self._any_hit_leaf(node, ray, t_min, t_max):
++                    return True
++            else:
++                self._push_children(node, ray, t_min, t_max, stack)
+         return False
+diff --git a/rayrastercore/rasterizer.py b/rayrastercore/rasterizer.py
+index 9531343..c9d80c8 100644
+--- a/rayrastercore/rasterizer.py
++++ b/rayrastercore/rasterizer.py
+@@ -1,10 +1,20 @@
+-"""Triangle rasterizer (baseline naive affine stub without Z-buffer or 1/w correction)."""
++"""Perspective-correct 1/w triangle rasterizer and Z-buffer occlusion."""
+ 
+ from __future__ import annotations
+ 
+ import math
+ 
+-from .scene import Camera, RenderBuffer, Scene, Triangle, project_vertex
++from .scene import (
++    Camera,
++    ProjectedVertex,
++    RenderBuffer,
++    Scene,
++    Triangle,
++    project_vertex,
++)
++
++_EDGE_EPS: float = 1e-9
++_NEAR_W_GUARD: float = 1e-6
+ 
+ 
+ def _edge(ax: float, ay: float, bx: float, by: float, px: float, py: float) -> float:
+@@ -12,43 +22,112 @@ def _edge(ax: float, ay: float, bx: float, by: float, px: float, py: float) -> f
+     return (bx - ax) * (py - ay) - (by - ay) * (px - ax)
+ 
+ 
+-def rasterize_triangle(
++def _project_triangle(
+     tri: Triangle,
+-    tri_idx: int,
+     camera: Camera,
+-    buffer: RenderBuffer,
+-) -> int:
+-    """Baseline painter's-order affine rasterizer lacking Z-buffer occlusion and 1/w correction."""
+-    p0 = project_vertex(tri.v0, camera, buffer.width, buffer.height)
+-    p1 = project_vertex(tri.v1, camera, buffer.width, buffer.height)
+-    p2 = project_vertex(tri.v2, camera, buffer.width, buffer.height)
++    width: int,
++    height: int,
++) -> tuple[ProjectedVertex, ProjectedVertex, ProjectedVertex, float] | None:
++    """Project triangle vertices and reject near-clipped or degenerate triangles."""
++    p0 = project_vertex(tri.v0, camera, width, height)
++    p1 = project_vertex(tri.v1, camera, width, height)
++    p2 = project_vertex(tri.v2, camera, width, height)
++    if p0.w_clip <= _NEAR_W_GUARD or p1.w_clip <= _NEAR_W_GUARD or p2.w_clip <= _NEAR_W_GUARD:
++        return None
+     area = _edge(p0.x_screen, p0.y_screen, p1.x_screen, p1.y_screen, p2.x_screen, p2.y_screen)
+     if abs(area) < 1e-12:
+-        return 0
++        return None
++    return (p0, p1, p2, area)
++
+ 
++def _screen_bounds(
++    p0: ProjectedVertex,
++    p1: ProjectedVertex,
++    p2: ProjectedVertex,
++    width: int,
++    height: int,
++) -> tuple[int, int, int, int]:
++    """Compute clamped integer pixel bounding box covering the projected triangle."""
+     min_x = max(0, math.floor(min(p0.x_screen, p1.x_screen, p2.x_screen)))
+-    max_x = min(buffer.width - 1, math.ceil(max(p0.x_screen, p1.x_screen, p2.x_screen)))
++    max_x = min(width - 1, math.ceil(max(p0.x_screen, p1.x_screen, p2.x_screen)))
+     min_y = max(0, math.floor(min(p0.y_screen, p1.y_screen, p2.y_screen)))
+-    max_y = min(buffer.height - 1, math.ceil(max(p0.y_screen, p1.y_screen, p2.y_screen)))
++    max_y = min(height - 1, math.ceil(max(p0.y_screen, p1.y_screen, p2.y_screen)))
++    return (min_x, max_x, min_y, max_y)
++
++
++def _sample_fragment(
++    p0: ProjectedVertex,
++    p1: ProjectedVertex,
++    p2: ProjectedVertex,
++    inv_area: float,
++    cx: float,
++    cy: float,
++) -> tuple[float, tuple[float, float, float]] | None:
++    """Evaluate depth and perspective-correct 1/w barycentric weights at (cx, cy)."""
++    b0 = _edge(p1.x_screen, p1.y_screen, p2.x_screen, p2.y_screen, cx, cy) * inv_area
++    b1 = _edge(p2.x_screen, p2.y_screen, p0.x_screen, p0.y_screen, cx, cy) * inv_area
++    b2 = _edge(p0.x_screen, p0.y_screen, p1.x_screen, p1.y_screen, cx, cy) * inv_area
++    if b0 < -_EDGE_EPS or b1 < -_EDGE_EPS or b2 < -_EDGE_EPS:
++        return None
++    z_depth = b0 * p0.depth + b1 * p1.depth + b2 * p2.depth
++    if z_depth < 0.0 or z_depth > 1.0:
++        return None
++    c0 = b0 * p0.inv_w
++    c1 = b1 * p1.inv_w
++    c2 = b2 * p2.inv_w
++    w_sum = c0 + c1 + c2
++    if w_sum <= 0.0:
++        return None
++    inv_w_sum = 1.0 / w_sum
++    return (z_depth, (c0 * inv_w_sum, c1 * inv_w_sum, c2 * inv_w_sum))
++
++
++def _write_fragment(
++    tri: Triangle,
++    tri_idx: int,
++    buffer: RenderBuffer,
++    px: int,
++    py: int,
++    z_depth: float,
++    persp: tuple[float, float, float],
++) -> None:
++    """Write depth and perspective-interpolated G-buffer attributes for one pixel."""
++    uv = tri.interpolate_uv(persp)
++    pos = tri.interpolate_position(persp)
++    nrm = tri.interpolate_normal(persp)
++    buffer.depth[py, px] = z_depth
++    buffer.uv[py, px] = (uv[0], uv[1])
++    buffer.world_pos[py, px] = (pos.x, pos.y, pos.z)
++    buffer.world_normal[py, px] = (nrm.x, nrm.y, nrm.z)
++    buffer.tri_id[py, px] = tri_idx
++
++
++def rasterize_triangle(
++    tri: Triangle,
++    tri_idx: int,
++    camera: Camera,
++    buffer: RenderBuffer,
++) -> int:
++    """Rasterize one triangle with Z-buffer occlusion and 1/w perspective correction."""
++    projected = _project_triangle(tri, camera, buffer.width, buffer.height)
++    if projected is None:
++        return 0
++    p0, p1, p2, area = projected
++    min_x, max_x, min_y, max_y = _screen_bounds(p0, p1, p2, buffer.width, buffer.height)
++    if min_x > max_x or min_y > max_y:
++        return 0
+ 
++    inv_area = 1.0 / area
+     written = 0
+     for py in range(min_y, max_y + 1):
+         cy = py + 0.5
+         for px in range(min_x, max_x + 1):
+-            cx = px + 0.5
+-            w0 = _edge(p1.x_screen, p1.y_screen, p2.x_screen, p2.y_screen, cx, cy) / area
+-            w1 = _edge(p2.x_screen, p2.y_screen, p0.x_screen, p0.y_screen, cx, cy) / area
+-            w2 = _edge(p0.x_screen, p0.y_screen, p1.x_screen, p1.y_screen, cx, cy) / area
+-            if w0 >= 0.0 and w1 >= 0.0 and w2 >= 0.0:
+-                bary = (w0, w1, w2)
+-                uv = tri.interpolate_uv(bary)
+-                pos = tri.interpolate_position(bary)
+-                nrm = tri.interpolate_normal(bary)
+-                buffer.depth[py, px] = w0 * p0.depth + w1 * p1.depth + w2 * p2.depth
+-                buffer.uv[py, px] = (uv[0], uv[1])
+-                buffer.world_pos[py, px] = (pos.x, pos.y, pos.z)
+-                buffer.world_normal[py, px] = (nrm.x, nrm.y, nrm.z)
+-                buffer.tri_id[py, px] = tri_idx
++            sample = _sample_fragment(p0, p1, p2, inv_area, px + 0.5, cy)
++            if sample is None:
++                continue
++            z_depth, persp = sample
++            if z_depth < float(buffer.depth[py, px]):
++                _write_fragment(tri, tri_idx, buffer, px, py, z_depth, persp)
+                 written += 1
+     return written
+ 
+diff --git a/rayrastercore/shading.py b/rayrastercore/shading.py
+index 4ffed2e..d510e66 100644
+--- a/rayrastercore/shading.py
++++ b/rayrastercore/shading.py
+@@ -1,4 +1,4 @@
+-"""Blinn-Phong shading and shadow-ray visibility (baseline ambient-only flat stub)."""
++"""Blinn-Phong surface shading with epsilon-offset hard shadow rays."""
+ 
+ from __future__ import annotations
+ 
+@@ -6,9 +6,19 @@ from collections.abc import Sequence
+ 
+ from .bvh import BVHAccelerator
+ from .rasterizer import rasterize_scene
+-from .scene import Camera, Material, PointLight, RenderBuffer, Scene, Vec3
++from .scene import Camera, Material, PointLight, Ray, RenderBuffer, Scene, Vec3
+ 
+ SHADOW_EPSILON: float = 1e-4
++_SHADOW_T_MIN: float = 1e-6
++
++
++def _clamp_color(color: Vec3) -> Vec3:
++    """Clamp RGB channels independently into [0.0, 1.0]."""
++    return Vec3(
++        min(max(color.x, 0.0), 1.0),
++        min(max(color.y, 0.0), 1.0),
++        min(max(color.z, 0.0), 1.0),
++    )
+ 
+ 
+ def is_in_shadow(
+@@ -18,9 +28,56 @@ def is_in_shadow(
+     bvh: BVHAccelerator,
+     epsilon: float = SHADOW_EPSILON,
+ ) -> bool:
+-    """Baseline shadow visibility stub (always reports unoccluded)."""
+-    _ = (point, normal, light_pos, bvh, epsilon)
+-    return False
++    """Return True if geometry strictly between offset point and light_pos occludes the light."""
++    origin = point + normal.normalized() * epsilon
++    to_light = light_pos - origin
++    dist = to_light.length()
++    if dist <= _SHADOW_T_MIN:
++        return False
++    t_max = min(dist - _SHADOW_T_MIN, dist * (1.0 - _SHADOW_T_MIN))
++    if t_max <= _SHADOW_T_MIN:
++        return False
++    shadow_ray = Ray(origin=origin, direction=to_light * (1.0 / dist))
++    return bvh.any_hit(shadow_ray, t_min=_SHADOW_T_MIN, t_max=t_max)
++
++
++def _light_contribution(
++    point: Vec3,
++    normal: Vec3,
++    view_dir: Vec3,
++    material: Material,
++    light: PointLight,
++    bvh: BVHAccelerator | None,
++    shadow_epsilon: float,
++) -> Vec3:
++    """Evaluate attenuated diffuse and Blinn-Phong specular radiance from one point light."""
++    to_light = light.position - point
++    dist = to_light.length()
++    if dist < 1e-12:
++        return Vec3(0.0, 0.0, 0.0)
++    light_dir = to_light * (1.0 / dist)
++    n_dot_l = normal.dot(light_dir)
++    if n_dot_l <= 0.0:
++        return Vec3(0.0, 0.0, 0.0)
++    if bvh is not None and is_in_shadow(point, normal, light.position, bvh, epsilon=shadow_epsilon):
++        return Vec3(0.0, 0.0, 0.0)
++
++    denom = (
++        light.attenuation_constant
++        + light.attenuation_linear * dist
++        + light.attenuation_quadratic * dist * dist
++    )
++    if denom <= 1e-12:
++        return Vec3(0.0, 0.0, 0.0)
++    radiance = light.color * (light.intensity / denom)
++    diffuse = material.albedo.hadamard(radiance) * (material.diffuse * n_dot_l)
++    halfway = (light_dir + view_dir).normalized()
++    n_dot_h = normal.dot(halfway)
++    if material.specular <= 0.0 or n_dot_h <= 0.0:
++        return diffuse
++    spec_term = n_dot_h**material.shininess
++    specular = material.specular_color.hadamard(radiance) * (material.specular * spec_term)
++    return diffuse + specular
+ 
+ 
+ def shade_point(
+@@ -32,14 +89,13 @@ def shade_point(
+     bvh: BVHAccelerator | None = None,
+     shadow_epsilon: float = SHADOW_EPSILON,
+ ) -> Vec3:
+-    """Baseline flat shader returning ambient-only albedo without diffuse/specular or shadows."""
+-    _ = (point, normal, view_pos, lights, bvh, shadow_epsilon)
+-    c = material.albedo * material.ambient
+-    return Vec3(
+-        min(max(c.x, 0.0), 1.0),
+-        min(max(c.y, 0.0), 1.0),
+-        min(max(c.z, 0.0), 1.0),
+-    )
++    """Shade a world-space point with ambient, diffuse, Blinn-Phong specular, and hard shadows."""
++    n = normal.normalized()
++    v = (view_pos - point).normalized()
++    total = material.albedo * material.ambient
++    for light in lights:
++        total = total + _light_contribution(point, n, v, material, light, bvh, shadow_epsilon)
++    return _clamp_color(total)
+ 
+ 
+ def render_scene(

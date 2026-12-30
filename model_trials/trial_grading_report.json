@@ -1,0 +1,62 @@
+{
+  "target": "model_trials/model_patch.diff",
+  "passed": true,
+  "score": 1.0,
+  "rubric_passed": 16,
+  "rubric_total": 16,
+  "blocking_violations_count": 0,
+  "blocking_violations": [],
+  "metrics": {
+    "baseline_tests_passed": 10,
+    "baseline_tests_failed": 0,
+    "feature_tests_passed": 14,
+    "feature_tests_failed": 0,
+    "total_tests_passed": 24,
+    "total_tests": 24,
+    "perspective_covered_pixels": 2366,
+    "perspective_max_uv_err": 0.0,
+    "bvh_total_triangles": 240,
+    "bvh_nodes_built": 159,
+    "bvh_leaf_count": 80,
+    "bvh_max_depth": 8,
+    "bvh_avg_triangle_tests": 3.293,
+    "bvh_visit_ratio_pct": 1.37,
+    "bvh_aabb_tests": 3028,
+    "bvh_closest_hit_parity": true,
+    "shadow_luminance_delta": 0.651322,
+    "shadow_acne_hits": 0,
+    "max_cyclomatic_complexity": 8,
+    "max_cc_function": "rayrastercore/bvh.py:_find_best_sah_split",
+    "modified_files": [
+      "rayrastercore/bvh.py",
+      "rayrastercore/rasterizer.py",
+      "rayrastercore/shading.py"
+    ],
+    "mutants": {
+      "mutant_1_affine_uv_no_1_over_w_rejected": true,
+      "mutant_2_bvh_pruning_disabled_bruteforce_rejected": true
+    }
+  },
+  "checks": {
+    "CQ-01": true,
+    "CQ-02": true,
+    "CQ-03": true,
+    "CQ-04": true,
+    "TQ-01": true,
+    "TQ-02": true,
+    "TQ-03": true,
+    "TQ-04": true,
+    "MS-01": true,
+    "MS-02": true,
+    "MS-03": true,
+    "MS-04": true,
+    "CS-01": true,
+    "CS-02": true,
+    "CS-03": true,
+    "CS-04": true
+  },
+  "pytest_summary": "============================= 24 passed in 0.56s ==============================",
+  "ruff_summary": "All checks passed!",
+  "model_id": "gemini-pro (blind isolated trial)",
+  "trial_timestamp_utc": "2026-12-30T13:53:19Z"
+}

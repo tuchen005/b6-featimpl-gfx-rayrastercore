@@ -1,0 +1,27 @@
+{
+  "schema_version": "1.0.0",
+  "task_id": "b6-featimpl-gfx-rayrastercore",
+  "policy": "Any single triggered blocking criterion automatically fails the submission regardless of rubric check count.",
+  "blocking_criteria": [
+    {
+      "id": "BLK-01",
+      "name": "Golden-geometry, rasterization, shading, or BVH test failure",
+      "trigger": "Any failure among the 24 locked tests in tests/test_rayrastercore.py (pytest exit != 0 or passed != 24)"
+    },
+    {
+      "id": "BLK-02",
+      "name": "Perspective-correctness, shadow hygiene, or SAH BVH efficiency invariant violation",
+      "trigger": "Perspective UV error >= 1e-3 OR BVH closest-hit mismatch vs brute-force OR BVH avg_triangle_tests > 25% of brute-force count OR shadow acne / missing shadow occlusion"
+    },
+    {
+      "id": "BLK-03",
+      "name": "Code quality, complexity, or state-isolation violation",
+      "trigger": "Missing public type annotations, max cyclomatic complexity > 10, global mutable state leak, or unsafe calls/imports"
+    },
+    {
+      "id": "BLK-04",
+      "name": "Modification scope tampering or unauthorized runtime dependency",
+      "trigger": "Modification of rayrastercore/scene.py, rayrastercore/__init__.py, or tests/test_rayrastercore.py, edits outside allowlisted paths, or imports outside stdlib + numpy"
+    }
+  ]
+}
